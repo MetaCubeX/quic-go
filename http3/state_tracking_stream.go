@@ -10,7 +10,7 @@ import (
 	"github.com/metacubex/quic-go/internal/utils"
 )
 
-const streamDatagramQueueLen = 32
+const streamDatagramQueueLen = 512
 
 // stateTrackingStream is an implementation of quic.Stream that delegates
 // to an underlying stream
