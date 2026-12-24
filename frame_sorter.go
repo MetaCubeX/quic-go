@@ -213,6 +213,11 @@ func (s *frameSorter) Pop() (protocol.ByteCount, []byte, func()) {
 	return offset, entry.Data, entry.DoneCb
 }
 
+// ReceivedUpTo returns whether all data before offset was received.
+func (s *frameSorter) ReceivedUpTo(offset protocol.ByteCount) bool {
+	return s.gapTree.Head().Start >= offset
+}
+
 // HasMoreData says if there is any more data queued at *any* offset.
 func (s *frameSorter) HasMoreData() bool {
 	return len(s.queue) > 0
