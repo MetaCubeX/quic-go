@@ -20,6 +20,7 @@ type queueEntry struct {
 	buf     *packetBuffer
 	gsoSize uint16
 	ecn     protocol.ECN
+	sent    chan struct{}
 }
 
 type sendQueue struct {
@@ -28,6 +29,7 @@ type sendQueue struct {
 	runStopped  chan struct{} // runStopped when the run loop returns
 	available   chan struct{}
 	conn        sendConn
+	nextSent    chan struct{} // only accessed by the connection loop
 }
 
 var _ sender = &sendQueue{}
@@ -49,7 +51,8 @@ func newSendQueue(conn sendConn) sender {
 // Otherwise Send will panic.
 func (h *sendQueue) Send(p *packetBuffer, gsoSize uint16, ecn protocol.ECN) {
 	select {
-	case h.queue <- queueEntry{buf: p, gsoSize: gsoSize, ecn: ecn}:
+	case h.queue <- queueEntry{buf: p, gsoSize: gsoSize, ecn: ecn, sent: h.nextSent}:
+		h.nextSent = nil
 		// clear available channel if we've reached capacity
 		if len(h.queue) == sendQueueCapacity {
 			select {
@@ -97,6 +100,9 @@ func (h *sendQueue) Run() error {
 				if !isSendMsgSizeErr(err) && !errors.As(err, &tooLarge) {
 					return err
 				}
+			}
+			if e.sent != nil {
+				close(e.sent)
 			}
 			e.buf.Release()
 			select {

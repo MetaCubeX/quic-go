@@ -138,6 +138,32 @@ func (s *Stream) WriteWithLimit(p []byte, limiter func(maxBytes int) int) (int, 
 	return s.sendStr.WriteWithLimit(p, limiter)
 }
 
+// WriteAndFlush waits for the local UDP send attempt, without waiting for an ACK.
+// Write deadlines apply to packetization. Stream cancellation also interrupts the wait.
+func (s *Stream) WriteAndFlush(p []byte) (int, error) {
+	var sent <-chan struct{}
+	// The limiter disables buffering and runs in the connection loop with the stream locked.
+	n, err := s.WriteWithLimit(p, func(size int) int {
+		if size == len(s.sendStr.dataForWriting) {
+			// Share the notification for all writes ending in this packet or GSO batch.
+			q := s.sender.(*Conn).sendQueue.(*sendQueue)
+			if q.nextSent == nil {
+				q.nextSent = make(chan struct{})
+			}
+			sent = q.nextSent
+		}
+		return size
+	})
+	if err == nil && sent != nil {
+		select {
+		case <-sent:
+		case <-s.Context().Done():
+			err = context.Cause(s.Context())
+		}
+	}
+	return n, err
+}
+
 // TryWriteAll writes data to the stream if it can be queued immediately.
 // See [SendStream.TryWriteAll] for more details.
 func (s *Stream) TryWriteAll(p []byte) error {

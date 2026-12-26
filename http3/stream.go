@@ -116,7 +116,7 @@ func (s *Stream) hasMoreData() bool {
 	return s.bytesRemainingInFrame > 0
 }
 
-func (s *Stream) Write(b []byte) (int, error) {
+func (s *Stream) dataFrameHeader(b []byte) []byte {
 	s.buf = s.buf[:0]
 	s.buf = (&dataFrame{Length: uint64(len(b))}).Append(s.buf)
 	if s.qlogger != nil {
@@ -129,7 +129,11 @@ func (s *Stream) Write(b []byte) (int, error) {
 			Frame: qlog.Frame{Frame: qlog.DataFrame{}},
 		})
 	}
-	if _, err := s.datagramStream.Write(s.buf); err != nil {
+	return s.buf
+}
+
+func (s *Stream) Write(b []byte) (int, error) {
+	if _, err := s.datagramStream.Write(s.dataFrameHeader(b)); err != nil {
 		return 0, err
 	}
 	return s.datagramStream.Write(b)

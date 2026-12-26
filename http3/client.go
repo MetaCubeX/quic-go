@@ -373,16 +373,32 @@ func (r *cancelingReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
+type streamingBodyWriter struct {
+	str *Stream
+	buf []byte
+}
+
+func (w streamingBodyWriter) Write(b []byte) (int, error) {
+	header := w.str.dataFrameHeader(b)
+	frame := w.buf[frameHeaderLen-len(header) : frameHeaderLen+len(b)]
+	copy(frame, header)
+	copy(frame[len(header):], b) // no-op when CopyBuffer has read b directly into place
+	n, err := w.str.QUICStream().WriteAndFlush(frame)
+	return utils.Max(0, n-len(header)), err
+}
+
 func (c *ClientConn) sendRequestBody(str *RequestStream, body io.ReadCloser, contentLength int64) error {
 	defer body.Close()
-	buf := make([]byte, bodyCopyBufferSize)
 	sr := &cancelingReader{str: str, r: body}
 	if contentLength == -1 {
-		_, err := io.CopyBuffer(str, sr, buf)
+		// Flush each DATA frame before the next body read, as in HTTP/2.
+		buf := make([]byte, frameHeaderLen+bodyCopyBufferSize)
+		_, err := io.CopyBuffer(streamingBodyWriter{str.str, buf}, sr, buf[frameHeaderLen:])
 		return err
 	}
 
 	// make sure we don't send more bytes than the content length
+	buf := make([]byte, bodyCopyBufferSize)
 	n, err := io.CopyBuffer(str, io.LimitReader(sr, contentLength), buf)
 	if err != nil {
 		return err
