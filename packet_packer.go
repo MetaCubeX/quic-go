@@ -39,6 +39,8 @@ type payload struct {
 	frames       []ackhandler.Frame
 	ack          *wire.AckFrame
 	length       protocol.ByteCount
+	// DATAGRAM frames lead frames and keep their queue order.
+	numDatagramFrames int
 }
 
 type longHeaderPacket struct {
@@ -665,8 +667,10 @@ func (p *packetPacker) composeNextPacket(
 			if size <= maxPayloadSize-pl.length { // DATAGRAM frame fits
 				pl.frames = append(pl.frames, ackhandler.Frame{Frame: f})
 				pl.length += size
+				pl.numDatagramFrames = 1
 				p.datagramQueue.Pop()
 				p.peekTimes = 0
+				p.packQueuedDatagrams(&pl, maxPayloadSize, v)
 			} else if pl.ack == nil {
 				// The DATAGRAM frame doesn't fit, and the packet doesn't contain an ACK.
 				// Discard this frame. There's no point in retrying this in the next packet,
@@ -972,6 +976,25 @@ func (p *packetPacker) appendShortHeaderPacket(
 	}, nil
 }
 
+// packQueuedDatagrams appends further queued DATAGRAM frames while they fit, so small
+// datagrams such as tunnelled TCP ACKs share one packet instead of one sendmsg each.
+func (p *packetPacker) packQueuedDatagrams(pl *payload, maxPayloadSize protocol.ByteCount, v protocol.Version) {
+	for {
+		f := p.datagramQueue.Peek()
+		if f == nil {
+			return
+		}
+		size := f.Length(v)
+		if size > maxPayloadSize-pl.length {
+			return
+		}
+		pl.frames = append(pl.frames, ackhandler.Frame{Frame: f})
+		pl.length += size
+		pl.numDatagramFrames++
+		p.datagramQueue.Pop()
+	}
+}
+
 // appendPacketPayload serializes the payload of a packet into the raw byte slice.
 // It modifies the order of payload.frames.
 func (p *packetPacker) appendPacketPayload(raw []byte, pl payload, paddingLen protocol.ByteCount, v protocol.Version) ([]byte, error) {
@@ -988,8 +1011,8 @@ func (p *packetPacker) appendPacketPayload(raw []byte, pl payload, paddingLen pr
 	}
 	// Randomize the order of the control frames.
 	// This makes sure that the receiver doesn't rely on the order in which frames are packed.
-	if len(pl.frames) > 1 {
-		p.rand.Shuffle(len(pl.frames), func(i, j int) { pl.frames[i], pl.frames[j] = pl.frames[j], pl.frames[i] })
+	if control := pl.frames[pl.numDatagramFrames:]; len(control) > 1 {
+		p.rand.Shuffle(len(control), func(i, j int) { control[i], control[j] = control[j], control[i] })
 	}
 	for _, f := range pl.frames {
 		var err error
